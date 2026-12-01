@@ -1,0 +1,19 @@
+{
+  "name": "dsh-codex-bridge",
+  "interface": {
+    "displayName": "DSH Bridge"
+  },
+  "plugins": [
+    {
+      "name": "dsh",
+      "source": {
+        "source": "local",
+        "path": "./plugins/dsh"
+      },
+      "policy": {
+        "installation": "AVAILABLE"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

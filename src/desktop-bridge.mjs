@@ -1,0 +1,116 @@
+import { randomUUID } from 'node:crypto'
+import { readFile, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { defaultDshHome } from './discover.mjs'
+
+const STATE_FILE = 'desktop-host.json'
+const MAX_STATE_BYTES = 4096
+
+export class DesktopBridgeError extends Error {
+  constructor(message, code = 'desktop_bridge_error') {
+    super(message)
+    this.name = 'DesktopBridgeError'
+    this.code = code
+  }
+}
+
+async function readEndpoint(home) {
+  const file = join(home, 'plugins', 'dsh-codex-bridge', STATE_FILE)
+  try {
+    const info = await stat(file)
+    if (!info.isFile() || info.size > MAX_STATE_BYTES) throw new DesktopBridgeError('Invalid DSH Desktop bridge state file.')
+    const state = JSON.parse(await readFile(file, 'utf8'))
+    if (state?.version !== 1 || state.host !== '127.0.0.1' ||
+        !Number.isInteger(state.port) || state.port < 1 || state.port > 65535 ||
+        typeof state.token !== 'string' || !/^[A-Za-z0-9_-]{40,64}$/.test(state.token)) {
+      throw new DesktopBridgeError('Invalid DSH Desktop bridge endpoint configuration.')
+    }
+    return state
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    if (error instanceof DesktopBridgeError) throw error
+    throw new DesktopBridgeError('Could not read the DSH Desktop bridge endpoint.')
+  }
+}
+
+/** Returns null only when the DSH-side companion is not running. */
+export async function sendToDesktopSession({ sessionId, message, home = defaultDshHome(), requestId = randomUUID(), timeoutMs = 10_000 }) {
+  const state = await readEndpoint(home)
+  if (!state) return null
+
+  const healthController = new AbortController()
+  const healthTimer = setTimeout(() => healthController.abort(), Math.min(timeoutMs, 2_000))
+  try {
+    const health = await fetch(`http://127.0.0.1:${state.port}/v1/health`, {
+      headers: { authorization: `Bearer ${state.token}` },
+      signal: healthController.signal,
+    })
+    if (!health.ok) return null
+    const body = await health.json().catch(() => null)
+    if (body?.ok !== true || body.version !== 1) return null
+  } catch {
+    // Health checks have no delivery side effect, so a stale endpoint is safe to ignore.
+    return null
+  } finally {
+    clearTimeout(healthTimer)
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    let response
+    try {
+      response = await fetch(`http://127.0.0.1:${state.port}/v1/sessions/${encodeURIComponent(sessionId)}/messages`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${state.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ request_id: requestId, message }),
+        signal: controller.signal,
+      })
+    } catch {
+      throw new DesktopBridgeError('Could not reach the DSH Desktop bridge. Delivery is uncertain; retrying through ACP could duplicate the message.', 'delivery_uncertain')
+    }
+    let body
+    try {
+      body = await response.json()
+    } catch {
+      throw new DesktopBridgeError('DSH Desktop bridge returned an invalid response.', 'invalid_response')
+    }
+    if (response.status === 202 && body?.accepted === true && body.session_id === sessionId) {
+      return { accepted: true, sessionId, requestId: body.request_id }
+    }
+    if (response.status === 404 && body?.error === 'session_not_live') return { accepted: false, sessionNotLive: true }
+    throw new DesktopBridgeError(`DSH Desktop bridge rejected the message (${body?.error || response.status}).`, body?.error || 'rejected')
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Reads one request's latest local DSH result without returning the submitted prompt. */
+export async function getDesktopRequestResult({ requestId, home = defaultDshHome(), timeoutMs = 5_000 }) {
+  const state = await readEndpoint(home)
+  if (!state) throw new DesktopBridgeError('The DSH Desktop companion is no longer running.', 'desktop_bridge_unavailable')
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetch('http://127.0.0.1:' + state.port + '/v1/requests/' + encodeURIComponent(requestId), {
+      headers: { authorization: 'Bearer ' + state.token },
+      signal: controller.signal,
+    })
+    const body = await response.json().catch(() => null)
+    if (response.status === 404 && body?.error === 'request_not_found') {
+      throw new DesktopBridgeError('The DSH Desktop request result expired or was not found.', 'request_not_found')
+    }
+    if (!response.ok || body?.request_id !== requestId) {
+      throw new DesktopBridgeError('Could not read the DSH Desktop result (' + (body?.error || response.status) + ').', body?.error || 'invalid_response')
+    }
+    return body
+  } catch (error) {
+    if (error instanceof DesktopBridgeError) throw error
+    throw new DesktopBridgeError('Could not reach the DSH Desktop result endpoint.', 'desktop_bridge_unavailable')
+  } finally {
+    clearTimeout(timer)
+  }
+}

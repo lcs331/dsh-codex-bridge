@@ -1,0 +1,30 @@
+{
+  "mcpServers": {
+    "dsh": {
+      "command": "node",
+      "args": ["./server/bin/dsh-mcp.mjs"],
+      "cwd": ".",
+      "startup_timeout_sec": 20,
+      "tool_timeout_sec": 1800,
+      "env_vars": [
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "TEMP",
+        "TMP",
+        "DSH_HOME",
+        "DEEPSEEK_API_KEY",
+        "OPENCODE_GO_API_KEY",
+        "DSH_MCP_DSH_BIN",
+        "DSH_MCP_SEARCH_ROOTS",
+        "DSH_MCP_PREFER",
+        "DSH_MCP_PATCH",
+        "DSH_MCP_TIMEOUT_SEC",
+        "DSH_MCP_MAX_CONCURRENCY",
+        "DSH_MCP_DEBUG"
+      ]
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "name": "dsh-codex-mcp",
+  "version": "0.1.7",
+  "description": "MCP server that lets Codex (or any MCP client) hand tasks to a local DeepSeek Harness (DSH) agent",
+  "type": "module",
+  "bin": {
+    "dsh-mcp": "bin/dsh-mcp.mjs"
+  },
+  "exports": {
+    ".": "./src/main.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "bin",
+    "src",
+    "desktop-host",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/dsh-mcp.mjs",
+    "test": "node --test",
+    "build:plugin": "node scripts/build-plugin.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "codex",
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "agent",
+    "subagent"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+      "url": "https://github.com/lcs331/dsh-codex-bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lcs331/dsh-codex-bridge/issues"
+  },
+  "homepage": "https://github.com/lcs331/dsh-codex-bridge#readme"
+}

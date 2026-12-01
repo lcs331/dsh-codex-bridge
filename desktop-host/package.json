@@ -1,0 +1,14 @@
+{
+  "name": "dsh-codex-bridge-desktop-host",
+  "version": "0.1.7",
+  "description": "Local DSH Desktop host for routing Codex messages into an open DSH session",
+  "type": "module",
+  "exports": "./src/index.mjs",
+  "files": ["src", "cordis.patch.yml"],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": { "node": ">=20" }
+}

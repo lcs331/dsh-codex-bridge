@@ -1,0 +1,4 @@
+# Register the DSH Desktop companion's apply() entry point in the desktop profile.
+- insert:
+    - id: dsh-codex-bridge-desktop-host
+      name: dsh-codex-bridge-desktop-host

@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [20, 22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Unit and protocol tests
+        run: node --test
+      - name: Vendored plugin copy is current
+        shell: bash
+        run: |
+          node scripts/build-plugin.mjs
+          git diff --exit-code -- plugins/dsh/server plugins/dsh/desktop-host || {
+            echo "Generated plugin bundles are stale: run node scripts/build-plugin.mjs and commit"
+            exit 1
+          }
