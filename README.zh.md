@@ -8,7 +8,8 @@
 - **可续跑**：同一条 `session` 用 `dsh_continue` 接着干，上下文不丢
 
 ```
-Codex ──(MCP)── dsh-mcp ──(stdio)── dsh --profile headless ── DSH agent
+默认：Codex ──(MCP)── dsh-mcp ──(本机回环)── DSH Desktop 可见会话
+显式无界面：dsh_task(transport="headless") ── dsh --profile headless
 ```
 
 ## 安装
@@ -86,12 +87,15 @@ $env:DEEPSEEK_API_KEY = "sk-..."   # 只影响当前进程和它启动的 Codex
 |---|---|
 | `dsh_list_workspaces` | 列出 DSH 已登记的项目工作区、路径和工作区 ID |
 | `dsh_list_sessions` | 列出指定工作区下登记的会话 ID、标题和归档状态 |
-| `dsh_task` | 派一个自包含任务，开新会话，返回最终答复 |
+| `dsh_list_live_sessions` | 列出当前 DSH Desktop 中可见且能接收消息的会话 |
+| `dsh_task` | 默认把任务发进 DSH UI 可见会话，并返回结果 |
 | `dsh_continue` | 接着同一个 DSH 会话干（保留历史与已改文件） |
 | `dsh_get_result` | 查询 DSH Desktop 请求的进行状态或完成报告 |
 | `dsh_doctor` | 诊断：找到哪个 DSH、凭据是否可用 |
 
-先调用 `dsh_list_workspaces` 选择项目文件夹，再把返回的 `workspace_id` 传给 `dsh_task`，任务就会在该登记目录中运行。续接时用同一个 `workspace_id` 调用 `dsh_list_sessions`，然后把选中的 `workspace_id` 和 `session_id` 一起交给 `dsh_continue`。新任务走 DSH headless profile。若要把消息发进**当前打开的 DSH Desktop 会话**，需把仓库里的 `desktop-host/` 伴侣插件安装到 DSH Desktop：在 **DSH Desktop → Settings → Plugins** 中添加本地 bundle 目录 `<本仓库路径>/desktop-host`，然后重启 DSH 使其加载。`desktop` profile 由 Electron 应用独占管理，命令行 `dsh plugin --profile desktop add ...` 会被拒绝。伴侣插件通过 DSH 进程内的 live Agent 以 user message 追加到原会话，因此 UI 会显示这条消息，不再与 ACP 抢写入锁。它只监听 `127.0.0.1`，并使用随机 bearer token；本机令牌写在 `$DSH_HOME/plugins/dsh-codex-bridge/`，MCP 工具不会回显令牌。`auto` 模式只通过 Desktop 伴侣插件发信，永远不会自动回退到 ACP。如果伴侣插件或目标会话不可用，就安全停止，避免争抢可能仍由 UI 持有的写锁。只有确认已在 DSH Desktop 关闭该会话后，才显式指定 `transport: "acp"`；指定 `transport: "desktop"` 则要求消息必须进入 UI。ACP 保留会话原有权限和目录配置，但 MCP 没有交互式审批界面，因此会拒绝 ACP 权限请求。会话列表会显示 DSH 已保存的标题、ID 和归档状态，只读取标题投影，不返回对话正文。原来直接传 `cwd` 的用法仍然可用。
+先从 DSH Desktop → Settings → Plugins 安装本仓库的 `desktop-host/` 伴侣插件，然后重启 DSH。它通过 DSH 进程内 live Agent 以 user message 追加到原会话，因此 Codex 发出的任务会显示在 DSH UI 中，不与 ACP 抢写入锁。桥接只监听 `127.0.0.1`，使用随机 bearer token；令牌保存在 `$DSH_HOME/plugins/dsh-codex-bridge/`，工具不会回显。
+
+默认 `dsh_task` 会发到当前可用的 DSH Desktop 会话；只有一个 live 会话时自动使用。先调用 `dsh_list_live_sessions` 可查看会话 ID 和标题。若有多个候选，传入选定的 `session_id`；若要限定项目，先用 `dsh_list_workspaces` 选择工作区并传 `workspace_id`，工具只会匹配该项目中当前打开的会话。没有可用目标或目标不唯一时，工具会停止并提示选择，**不会偷偷启动无界面任务**。默认 UI 任务沿用目标会话已有历史和项目目录。只有明确希望无界面运行时才传 `transport: "headless"`；此时可指定 `cwd`、权限和额外目录。续接既有 UI 会话仍可用 `dsh_continue`；其 `auto` 也只走 Desktop companion。`transport: "acp"` 仅在确认该会话已从 DSH Desktop 关闭后使用。ACP 续接保留会话保存的权限；MCP 没有交互式审批界面，因此会拒绝 ACP 权限请求。会话列表只返回 ID、标题和归档状态，不读取对话正文。
 
 对于打开的 Desktop 会话，dsh_continue 会等待匹配的 DSH 完成事件，并把助手报告返回到 Codex。等待超时后，可用返回的 request_id 调用 dsh_get_result 继续查询。报告只保存在本机 DSH 伴侣进程内，最长保留 30 分钟，大小上限为 64 KiB。桥接优先按投递消息的 ID 和文本关联；若 DSH 事件缺少 ID，则仅接受文本完全一致的回显。同一条消息的重复回显会被忽略。不同用户消息仍会让请求进入“不确定”状态，不猜测报告归属。
 
@@ -106,8 +110,7 @@ Codex 里的说法不用背参数，直接讲人话：
   "name": "dsh_task",
   "arguments": {
     "task": "列出 <项目目录> 下所有包含 TODO 的文件，不要修改任何文件",
-    "cwd": "<项目目录>",
-    "permission_mode": "read-only",
+    "workspace_id": "<所选 DSH 工作区 ID>",
     "timeout_sec": 300
   }
 }
@@ -117,7 +120,7 @@ Codex 里的说法不用背参数，直接讲人话：
 
 ```
 DSH completed the task in 23.4s.
-session: <工具返回的会话 ID>
+session: <工具选择的 DSH Desktop 会话 ID>
 
 （DSH 的最终答复）
 ```
@@ -128,18 +131,18 @@ session: <工具返回的会话 ID>
 
 ## 写任务的三条规矩
 
-DSH **看不到** Codex 的对话，每次调用都是一个新会话：
+DSH **看不到** Codex 的对话；UI 路由会沿用选定 DSH 会话里的对话历史，但每条新派发仍要写清目标、约束和验收要求：
 
 1. **自包含**：目标、约束、验收标准都写进去
-2. **点名目录**：`cwd` 必给；要碰别的目录就加 `add_dirs`
+2. **确认项目**：UI 派发用 `workspace_id` 选择已有项目；显式 headless 才用 `cwd`，要碰额外目录再加 `add_dirs`
 3. **要证据**：让它报「改了哪些文件、跑了什么命令、退出码多少」
 
 ## 权限与安全
 
-- `permission_mode` 默认 `workspace-write`：能改 `cwd` 内的文件，出不去
-- 纯调研用 `read-only`
-- `danger-full-access` 需要显式传，别默认开
-- 新任务的审批策略固定 `never`（headless 没有审批 UI，`ask` 会永久挂住）；ACP 续接保留原会话配置，但 MCP 端没有审批 UI，因此会拒绝 ACP 权限请求
+- 默认任务发进 DSH UI 的已有会话，权限和项目目录沿用该会话设置；需要调整时请在 DSH 中操作
+- 只有显式 `transport: "headless"` 才创建无界面任务；headless 的 `permission_mode` 默认 `workspace-write`
+- 纯调研可显式用 `read-only`；`danger-full-access` 需要明确指定
+- headless 审批策略固定 `never`（无审批 UI，`ask` 会永久挂住）；ACP 续接保留原会话配置，但 MCP 端没有审批 UI，因此会拒绝 ACP 权限请求
 - 超时后进程被强杀，**已经改的文件不会回滚**
 
 ## 排错

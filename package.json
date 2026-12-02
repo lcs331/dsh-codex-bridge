@@ -1,6 +1,6 @@
 {
   "name": "dsh-codex-mcp",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "MCP server that lets Codex (or any MCP client) hand tasks to a local DeepSeek Harness (DSH) agent",
   "type": "module",
   "bin": {

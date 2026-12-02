@@ -11,20 +11,21 @@ The `dsh` MCP server drives the DeepSeek Harness installation on this machine.
 
 - `dsh_list_workspaces` — list project folders registered by DSH and their ids.
 - `dsh_list_sessions` — list session ids, saved titles, and archive state for one selected workspace without returning conversation contents.
-- `dsh_task` — one self-contained task, one fresh DSH session, returns the final answer.
+- `dsh_list_live_sessions` — list DSH Desktop sessions currently able to receive visible messages.
+- `dsh_task` — by default, send the task into a live DSH Desktop session so it appears in the UI and return the report. Headless requires explicit `transport: "headless"`.
 - `dsh_continue` — same session, another instruction, keeps history and file changes.
 - `dsh_doctor` — reports which DSH installation was found and whether a credential is reachable.
 
 ## Writing a task
 
-When the user wants a DSH project folder, call `dsh_list_workspaces`, let them choose a listed workspace, and pass its `workspace_id` to `dsh_task`. The registered path is used as the task working directory.
+When the user wants a DSH project folder, call `dsh_list_workspaces`, let them choose a listed workspace, and pass its `workspace_id` to `dsh_task`. The bridge selects a live UI session in that project; if there are multiple candidates, call `dsh_list_live_sessions` and ask/select the intended `session_id`. Never switch to headless because the UI bridge or target session is unavailable. Use `transport: "headless"` only when the user explicitly asks for an invisible fresh run.
 
-DSH does not see this conversation. Every delegation must stand on its own:
+DSH does not see this Codex conversation. UI delivery keeps the selected DSH session's own history, but each task must still state its target and acceptance criteria:
 
 - state the objective and the definition of done
-- name the directory to work in (`cwd`) and any extra directories it may touch (`add_dirs`)
+- select a registered project with `workspace_id` for Desktop-visible delivery; use `cwd` and `add_dirs` only for an explicitly requested headless run
 - include constraints, the commands to run, and what to report back
-- prefer `permission_mode: "read-only"` for research, `"workspace-write"` for edits
+- Desktop-visible tasks inherit the DSH session's permission settings; change them in DSH. For explicitly requested headless tasks, prefer `permission_mode: "read-only"` for research and `"workspace-write"` for edits
 
 Ask for evidence, not just claims: changed files, commands run, exit codes, failure text.
 

@@ -207,6 +207,12 @@ export function createDesktopHostServer({ agents, home = dshHome(), now = () => 
       return respond(response, 200, { ok: true, version: 1 })
     }
     if (request.method === 'GET') {
+      if (request.url === '/v1/sessions') {
+        const ids = typeof agents?.keys === 'function' ? [...agents.keys()] : []
+        return respond(response, 200, {
+          sessions: ids.filter((id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)),
+        })
+      }
       trimRequests()
       const resultMatch = RESULT_ROUTE.exec(new URL(request.url, 'http://127.0.0.1').pathname)
       if (resultMatch) {

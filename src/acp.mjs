@@ -208,7 +208,7 @@ export function runAcp(install, options) {
       const initialize = await request('initialize', {
         protocolVersion: 1,
         clientCapabilities: {},
-        clientInfo: { name: 'dsh-codex-bridge', version: '0.1.7' },
+        clientInfo: { name: 'dsh-codex-bridge', version: '0.1.8' },
       })
       const capabilities = initialize.agentCapabilities || {}
       const sessionCapabilities = capabilities.sessionCapabilities || {}

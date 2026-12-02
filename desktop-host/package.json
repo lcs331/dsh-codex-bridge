@@ -1,6 +1,6 @@
 {
   "name": "dsh-codex-bridge-desktop-host",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Local DSH Desktop host for routing Codex messages into an open DSH session",
   "type": "module",
   "exports": "./src/index.mjs",

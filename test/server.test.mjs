@@ -68,13 +68,16 @@ test('server answers initialize, lists tools, and runs dsh_doctor', async (t) =>
 
   const list = await server.request('tools/list')
   const names = list.result.tools.map((tool) => tool.name)
-  assert.deepEqual(names, ['dsh_list_workspaces', 'dsh_list_sessions', 'dsh_task', 'dsh_continue', 'dsh_get_result', 'dsh_doctor'])
+  assert.deepEqual(names, ['dsh_list_workspaces', 'dsh_list_sessions', 'dsh_list_live_sessions', 'dsh_task', 'dsh_continue', 'dsh_get_result', 'dsh_doctor'])
   for (const tool of list.result.tools) {
     assert.equal(tool.inputSchema.type, 'object')
     assert.ok(tool.description.length > 40)
   }
   const continuation = list.result.tools.find((tool) => tool.name === 'dsh_continue')
   assert.deepEqual(continuation.inputSchema.properties.transport.enum, ['auto', 'desktop', 'acp'])
+  const task = list.result.tools.find((tool) => tool.name === 'dsh_task')
+  assert.deepEqual(task.inputSchema.properties.transport.enum, ['desktop', 'headless'])
+  assert.match(task.description, /never silently starts a headless agent/i)
 
   const doctor = await server.request('tools/call', { name: 'dsh_doctor', arguments: {} })
   const text = doctor.result.content[0].text

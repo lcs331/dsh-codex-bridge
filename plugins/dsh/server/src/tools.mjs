@@ -5,7 +5,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { runAcp } from './acp.mjs'
-import { DesktopBridgeError, getDesktopRequestResult, sendToDesktopSession } from './desktop-bridge.mjs'
+import { DesktopBridgeError, getDesktopRequestResult, listDesktopSessions, sendToDesktopSession } from './desktop-bridge.mjs'
 import { defaultDshHome, discoverInstall, DiscoveryError } from './discover.mjs'
 import { runHeadless } from './runner.mjs'
 import { listDshSessions, listDshWorkspaces, resolveDshWorkspace, validateDshSession } from './workspaces.mjs'
@@ -16,20 +16,21 @@ const MAX_TIMEOUT_SEC = 3600
 
 const PERMISSION_MODES = ['read-only', 'workspace-write', 'danger-full-access', 'auto', 'plan']
 const SESSION_TRANSPORTS = ['auto', 'desktop', 'acp']
+const TASK_TRANSPORTS = ['desktop', 'headless']
 
 const TASK_PROPERTIES = {
   task: {
     type: 'string',
     description:
-      'The complete task for the DSH agent. Write it as a self-contained instruction: DSH starts a fresh ' +
-      'session with no knowledge of this conversation, so include the goal, the constraints, and what a ' +
-      'finished result looks like.',
+      'The complete task for the DSH agent. DSH cannot see this Codex conversation. Include the goal, constraints, ' +
+      'and what a finished result looks like; a Desktop-visible task continues the selected DSH session history.',
   },
   cwd: {
     type: 'string',
     description:
-      'Absolute working directory for the DSH session. Relative paths resolve against this MCP server\'s ' +
-      'own working directory. Omit to use the directory Codex launched the server in.',
+      'For explicit headless tasks or ACP session resumes, the absolute working directory; relative paths resolve ' +
+      'against this MCP server\'s working directory. Desktop-visible tasks use the selected session project; select ' +
+      'a registered workspace with workspace_id.',
   },
   workspace_id: {
     type: 'string',
@@ -40,17 +41,16 @@ const TASK_PROPERTIES = {
     type: 'string',
     enum: PERMISSION_MODES,
     description:
-      'Permission preset for the DSH session. Default "workspace-write": DSH may edit files inside the ' +
-      'working directory but not outside it. Use "read-only" for pure research. Existing-session ACP resumes ' +
-      'keep the permission settings already stored in DSH and cannot change them.',
+      'For new dsh_task calls, only applies to explicit transport="headless" tasks; its default is "workspace-write". ' +
+      'Existing-session continuations preserve saved permissions, and Desktop-visible tasks inherit the selected ' +
+      'DSH session settings.',
   },
   add_dirs: {
     type: 'array',
     items: { type: 'string' },
     description:
-      'Extra absolute directories granted to DSH under workspace-write, for example a shared .git ' +
-      'directory. Each entry is an explicit grant, so list only what the task needs. Existing-session ACP ' +
-      'resumes keep the directories already stored in DSH.',
+      'For new dsh_task calls, only applies to explicit transport="headless" tasks. Existing-session continuations ' +
+      'and Desktop-visible tasks inherit the selected DSH session directories; use DSH to change them.',
   },
   timeout_sec: {
     type: 'number',
@@ -81,21 +81,38 @@ export const TOOLS = [
     },
   },
   {
+    name: 'dsh_list_live_sessions',
+    description:
+      'List sessions currently open in DSH Desktop and therefore able to receive a message visible in the UI. ' +
+      'Returns session ids and saved titles only. Use workspace_id to filter to one registered project before calling dsh_task.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace_id: { type: 'string', description: 'Optional DSH workspace id used to filter live sessions.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'dsh_task',
     description:
-      'Delegate one task to the DeepSeek Harness (DSH) agent installed on this machine and return its final ' +
-      'answer. DSH runs as a separate coding agent with its own tools, model route, workspace, and sandbox; ' +
-      'this call blocks until it finishes. Use it to offload research, a scoped implementation, a test run, or ' +
-      'a second opinion, and to reach tools or skills that exist only in DSH. Each call opens a fresh DSH ' +
-      'session unless session_id is supplied; call dsh_continue to keep working in the same session. ' +
-      'Call dsh_list_workspaces first to choose a registered project folder.',
+      'Send one task into a DSH Desktop session so the user can see it in the UI, then return DSH’s report. ' +
+      'This is the default and never silently starts a headless agent. If session_id is omitted, it uses the only live ' +
+      'Desktop session (filtered by workspace_id when supplied); when there are zero or multiple candidates, call ' +
+      'dsh_list_live_sessions and select a session_id. Set transport="headless" only when the user explicitly wants ' +
+      'a separate invisible run. Call dsh_continue to keep working in the same session.',
     inputSchema: {
       type: 'object',
       properties: {
         ...TASK_PROPERTIES,
         session_id: {
           type: 'string',
-          description: 'Continue this existing DSH session instead of starting a new one (same as dsh_continue).',
+          description: 'Optional live DSH Desktop session to receive the task visibly. If omitted, the only live session is selected automatically.',
+        },
+        transport: {
+          type: 'string',
+          enum: TASK_TRANSPORTS,
+          description: 'Delivery mode: desktop (default; visible in DSH UI) or headless (explicitly run without the UI).',
         },
       },
       required: ['task'],
@@ -318,18 +335,88 @@ function doctorReport() {
   return lines.join('\n')
 }
 
-async function runDelegation(args, forcedSessionId) {
-  const sessionId = forcedSessionId || (typeof args.session_id === 'string' ? args.session_id.trim() : '')
+function liveSessionError(sessions, workspaceId) {
+  const scope = workspaceId ? ` in workspace ${workspaceId}` : ''
+  if (!sessions.length) {
+    return `dsh-mcp: no live DSH Desktop session${scope} is available. Open the target conversation in DSH Desktop and ensure the DSH companion is installed and running. No headless task was started.`
+  }
+  return `dsh-mcp: multiple live DSH Desktop sessions${scope} are available; choose the intended one with dsh_list_live_sessions and pass its session_id to dsh_task. No task was sent.`
+}
+
+async function listLiveSessions(workspaceId) {
+  const sessionIds = await listDesktopSessions()
+  if (sessionIds === null) {
+    throw new Error('The DSH Desktop companion is unavailable. Install and enable it to send tasks visibly in the UI.')
+  }
+  let workspace
+  let metadata = new Map()
+  if (workspaceId !== undefined) {
+    workspace = resolveDshWorkspace(workspaceId)
+    metadata = new Map(listDshSessions(workspace.workspaceId).map((item) => [item.session_id, item]))
+    return sessionIds
+      .filter((id) => workspace.sessionIds.includes(id))
+      .map((id) => ({ session_id: id, title: metadata.get(id)?.title ?? null, workspace_id: workspace.workspaceId }))
+  }
+
+  try {
+    for (const item of listDshWorkspaces()) {
+      if (!item.available) continue
+      for (const session of listDshSessions(item.workspace_id)) {
+        metadata.set(session.session_id, { ...session, workspace_id: item.workspace_id })
+      }
+    }
+  } catch {
+    // A live UI session remains useful even if the optional title projection is unavailable.
+  }
+  return sessionIds.map((id) => {
+    const item = metadata.get(id)
+    return { session_id: id, title: item?.title ?? null, ...(item?.workspace_id ? { workspace_id: item.workspace_id } : {}) }
+  })
+}
+
+async function runDelegation(args, forcedSessionId, isTaskTool = false) {
+  let sessionId = forcedSessionId || (typeof args.session_id === 'string' ? args.session_id.trim() : '')
   if (!args.task || typeof args.task !== 'string' || !args.task.trim()) {
     return { text: 'dsh-mcp: "task" must be a non-empty string.', isError: true }
   }
   if (!forcedSessionId && args.session_id !== undefined && !sessionId) {
     return { text: 'dsh-mcp: "session_id" was provided but is empty.', isError: true }
   }
-  if (args.transport !== undefined && !SESSION_TRANSPORTS.includes(args.transport)) {
+  if (isTaskTool) {
+    if (args.transport !== undefined && !TASK_TRANSPORTS.includes(args.transport)) {
+      return { text: 'dsh-mcp: for dsh_task, "transport" must be one of: ' + TASK_TRANSPORTS.join(', ') + '.', isError: true }
+    }
+    if (sessionId && args.transport === 'headless') {
+      return { text: 'dsh-mcp: "headless" cannot be used with session_id; choose a live Desktop session or omit session_id for a new headless task.', isError: true }
+    }
+    if ((args.transport || 'desktop') === 'desktop' && args.cwd && !args.workspace_id) {
+      return { text: 'dsh-mcp: Desktop-visible tasks use the selected DSH session\'s existing project. Pass its workspace_id, or explicitly set transport="headless" to run in cwd.', isError: true }
+    }
+    const requestedAddDirs = Array.isArray(args.add_dirs)
+      ? args.add_dirs.filter((dir) => typeof dir === 'string' && dir.trim())
+      : []
+    if ((args.transport || 'desktop') === 'desktop' && (args.permission_mode !== undefined || requestedAddDirs.length)) {
+      return {
+        text: 'dsh-mcp: Desktop-visible tasks inherit permissions and directories from the selected DSH session. ' +
+          'Change them in DSH, or explicitly set transport="headless" to use permission_mode/add_dirs.',
+        isError: true,
+      }
+    }
+    if (!sessionId && (args.transport || 'desktop') === 'desktop') {
+      let candidates
+      try {
+        candidates = await listLiveSessions(args.workspace_id)
+      } catch (error) {
+        return { text: `dsh-mcp: ${error.message}`, isError: true }
+      }
+      if (candidates.length !== 1) {
+        return { text: liveSessionError(candidates, args.workspace_id), isError: true }
+      }
+      sessionId = candidates[0].session_id
+    }
+  } else if (args.transport !== undefined && !SESSION_TRANSPORTS.includes(args.transport)) {
     return { text: 'dsh-mcp: "transport" must be one of: ' + SESSION_TRANSPORTS.join(', ') + '.', isError: true }
-  }
-  if (!sessionId && args.transport !== undefined) {
+  } else if (!sessionId && args.transport !== undefined) {
     return { text: 'dsh-mcp: "transport" applies only when continuing an existing session.', isError: true }
   }
 
@@ -339,7 +426,7 @@ async function runDelegation(args, forcedSessionId) {
   if (sessionId && (args.permission_mode !== undefined || addDirs.length)) {
     return {
       text:
-        'dsh-mcp: existing-session ACP resume preserves the permissions and directories already stored by DSH; ' +
+        'dsh-mcp: existing-session continuation preserves the permissions and directories already stored by DSH; ' +
         'permission_mode and add_dirs cannot be changed during resume. Omit them or update the session in DSH first.',
       isError: true,
     }
@@ -463,7 +550,7 @@ export async function callTool(name, args) {
   try {
     switch (name) {
       case 'dsh_task':
-        return await runDelegation(input, null)
+        return await runDelegation(input, null, true)
       case 'dsh_continue':
         if (!input.session_id || typeof input.session_id !== 'string') {
           return { text: 'dsh-mcp: "session_id" is required for dsh_continue.', isError: true }
@@ -488,6 +575,13 @@ export async function callTool(name, args) {
       }
       case 'dsh_list_sessions': {
         const sessions = listDshSessions(input.workspace_id)
+        return { text: JSON.stringify(sessions, null, 2), isError: false }
+      }
+      case 'dsh_list_live_sessions': {
+        if (input.workspace_id !== undefined && (typeof input.workspace_id !== 'string' || !input.workspace_id.trim())) {
+          return { text: 'dsh-mcp: "workspace_id" must be a non-empty string when provided.', isError: true }
+        }
+        const sessions = await listLiveSessions(input.workspace_id)
         return { text: JSON.stringify(sessions, null, 2), isError: false }
       }
       default:

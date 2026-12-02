@@ -1,9 +1,9 @@
 {
-  "version": "0.1.7",
+  "version": "0.1.8",
   "name": "dsh",
   "mcpServers": "./.mcp.json",
   "skills": "./skills/",
-  "description": "Hand tasks to the local DSH agent, route messages visibly into open DSH Desktop sessions, and resume offline sessions through explicit ACP routing.",
+  "description": "Send tasks visibly to open DSH Desktop sessions by default; use headless runs only when explicitly requested.",
   "author": {
     "name": "dsh-codex-bridge contributors"
   },
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "DeepSeek Harness",
     "shortDescription": "Delegate tasks to your local DSH agent",
-    "longDescription": "Adds tools to list DSH project workspaces and sessions, start a new headless task, send messages into open DSH Desktop sessions so they appear in the UI, and retrieve completion reports. Existing sessions use the Desktop companion by default and never fall back to ACP automatically. Select ACP explicitly only after closing the session in DSH Desktop.",
+    "longDescription": "Lists DSH project workspaces and live UI sessions, sends tasks into visible DSH Desktop conversations by default, and retrieves completion reports. Headless execution requires an explicit transport choice. Existing sessions use the Desktop companion by default and never fall back to ACP automatically.",
     "developerName": "dsh-codex-bridge contributors",
     "category": "Developer Tools",
     "capabilities": [

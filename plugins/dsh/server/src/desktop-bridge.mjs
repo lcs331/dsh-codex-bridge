@@ -14,6 +14,31 @@ export class DesktopBridgeError extends Error {
   }
 }
 
+/** Lists DSH agents currently owned by the Desktop UI without exposing conversation contents. */
+export async function listDesktopSessions({ home = defaultDshHome(), timeoutMs = 5_000 } = {}) {
+  const state = await readEndpoint(home)
+  if (!state) return null
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetch(`http://127.0.0.1:${state.port}/v1/sessions`, {
+      headers: { authorization: `Bearer ${state.token}` },
+      signal: controller.signal,
+    })
+    const body = await response.json().catch(() => null)
+    if (!response.ok || !Array.isArray(body?.sessions) ||
+        body.sessions.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id))) {
+      throw new DesktopBridgeError('Could not list live DSH Desktop sessions.', 'invalid_response')
+    }
+    return [...new Set(body.sessions)]
+  } catch (error) {
+    if (error instanceof DesktopBridgeError) throw error
+    throw new DesktopBridgeError('Could not reach the DSH Desktop session list.', 'desktop_bridge_unavailable')
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function readEndpoint(home) {
   const file = join(home, 'plugins', 'dsh-codex-bridge', STATE_FILE)
   try {
