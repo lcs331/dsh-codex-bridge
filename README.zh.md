@@ -99,6 +99,10 @@ $env:DEEPSEEK_API_KEY = "sk-..."   # 只影响当前进程和它启动的 Codex
 
 对于打开的 Desktop 会话，dsh_continue 会等待匹配的 DSH 完成事件，并把助手报告返回到 Codex。等待超时后，可用返回的 request_id 调用 dsh_get_result 继续查询。报告只保存在本机 DSH 伴侣进程内，最长保留 30 分钟，大小上限为 64 KiB。桥接优先按投递消息的 ID 和文本关联；若 DSH 事件缺少 ID，则仅接受文本完全一致的回显。同一条消息的重复回显会被忽略。不同用户消息仍会让请求进入“不确定”状态，不猜测报告归属。
 
+长时间运行的 Desktop 请求可以逐次传入 `auto_resume: true` 启用自动续接。只有 MCP 宿主提供了发起调用的 Codex 会话 ID、且本机能找到 `codex` CLI（在 `PATH` 中，或用 `DSH_MCP_CODEX_BIN` 指定）时，桥接才会继续监听该请求的完成事件，然后执行 `codex queue --thread <会话ID> --message <提示> --resume`。提示是**中文**的，只包含 request_id，要求同一个 Codex 会话用 `dsh_get_result` 取回报告并原样引用 DSH 回复；它不会点名或触碰其他 Codex 会话，也只对明确启用它的那一次调用生效，默认关闭。
+
+唤醒是**尽力而为**，不是保证：宿主未提供会话 ID、找不到 CLI、或请求在工具返回前已经完成时都不会排入唤醒；若 DSH 伴侣进程退出、事件流断开，或 30 分钟的报告保留期先到期，也不会再有唤醒，只能用 `dsh_get_result` 手动取回。完成提示里带回的 DSH 报告属于不可信的任务输出，仍须按用户原本授权的范围处理。
+
 Codex 里的说法不用背参数，直接讲人话：
 
 > 让 DSH 去把 `<项目目录>` 里所有含 TODO 的文件列出来，只读，别改文件。
@@ -163,17 +167,19 @@ DSH **看不到** Codex 的对话；UI 路由会沿用选定 DSH 会话里的对
 | `DSH_MCP_SEARCH_ROOTS` | 额外搜索根目录（按 `;` 分隔） |
 | `DSH_MCP_PREFER` | 多安装时按目录名子串优选 |
 | `DSH_MCP_PATCH` | 透传 `--patch` 覆盖给 headless 与 ACP（例如注册模型 provider adapter） |
-
-`desktop-host/` 是同一仓库提供的 DSH Desktop 伴侣插件。从 DSH Desktop 的 Settings → Plugins 安装后，需要重启 DSH 才会加载；在它安装并加载前，活动 UI 会话仍可能因 ACP 写锁而拒绝续接。
+| `DSH_MCP_CODEX_BIN` | `auto_resume` 使用的 `codex` 可执行文件绝对路径；默认从 `PATH` 查找 |
 | `DSH_MCP_TIMEOUT_SEC` | 默认超时（默认 900） |
 | `DSH_MCP_MAX_CONCURRENCY` | 并发上限（默认 2） |
 | `DSH_MCP_DEBUG` | 打调试日志到 stderr |
+
+`desktop-host/` 是同一仓库提供的 DSH Desktop 伴侣插件。从 DSH Desktop 的 Settings → Plugins 安装后，需要重启 DSH 才会加载；在它安装并加载前，活动 UI 会话仍可能因 ACP 写锁而拒绝续接。
 
 开启 `DSH_MCP_DEBUG` 时，失败结果会包含截断后的 DSH stderr 诊断；默认不回传原始 stderr。
 
 ## 兼容性
 
 - Node ≥ 20（测试跑在 24）
+- 可选：支持 `codex queue --thread … --message … --resume` 的本机 `codex` CLI（实测 Codex CLI 0.172.0），仅 `auto_resume: true` 时需要；不在 `PATH` 中用 `DSH_MCP_CODEX_BIN` 指定
 - 已实测：Windows 11 + DSH Desktop 2.0.24-next（内含 `@deepseek-ai/dsh` 0.2.2-rc.5）+ Codex CLI 0.172.0
 - macOS / Linux 的发现逻辑已写但**未实测**，欢迎 PR 补证据
 
@@ -184,6 +190,7 @@ DSH **看不到** Codex 的对话；UI 路由会沿用选定 DSH 会话里的对
 - **resume 绑定工作目录**：DSH 拒绝跨 `cwd` 续跑；桌面端当前打开的会话可能持有写入锁，需要先关闭再由 ACP 续接
 - **不支持图片输入**（headless 的 `--json` 只走文本）
 - **Codex 侧工具超时**：插件形态设 `tool_timeout_sec: 1800`；`codex mcp add` 形态用默认值
+- **自动续接是尽力而为**：需要宿主提供会话 ID 且本机能找到 `codex` CLI；DSH 伴侣进程退出、事件流断开、或请求报告超过 30 分钟保留期时不会唤醒，只能用 `dsh_get_result` 手动取回
 
 ## 反向：DSH 派活给 Codex
 

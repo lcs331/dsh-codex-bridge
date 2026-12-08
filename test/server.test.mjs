@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { PassThrough } from 'node:stream'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createServer } from '../src/main.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const entry = join(here, '..', 'bin', 'dsh-mcp.mjs')
@@ -77,6 +79,10 @@ test('server answers initialize, lists tools, and runs dsh_doctor', async (t) =>
   assert.deepEqual(continuation.inputSchema.properties.transport.enum, ['auto', 'desktop', 'acp'])
   const task = list.result.tools.find((tool) => tool.name === 'dsh_task')
   assert.deepEqual(task.inputSchema.properties.transport.enum, ['desktop', 'headless'])
+  assert.equal(task.inputSchema.properties.auto_resume.type, 'boolean')
+  assert.match(task.inputSchema.properties.auto_resume.description, /off by default/i)
+  assert.equal(continuation.inputSchema.properties.auto_resume.type, 'boolean')
+  assert.match(continuation.inputSchema.properties.auto_resume.description, /off by default/i)
   assert.match(task.description, /never silently starts a headless agent/i)
 
   const doctor = await server.request('tools/call', { name: 'dsh_doctor', arguments: {} })
@@ -104,4 +110,49 @@ test('server reports an empty task as a tool error', async (t) => {
   const result = await server.request('tools/call', { name: 'dsh_task', arguments: { task: '   ' } })
   assert.equal(result.result.isError, true)
   assert.match(result.result.content[0].text, /non-empty/)
+})
+
+test('server rejects a non-boolean auto_resume before any DSH delivery', async (t) => {
+  const server = openServer()
+  t.after(() => server.close())
+
+  const result = await server.request('tools/call', {
+    name: 'dsh_task',
+    arguments: { task: 'synthetic task', auto_resume: 'true' },
+  })
+  assert.equal(result.result.isError, true)
+  assert.match(result.result.content[0].text, /auto_resume.*boolean/)
+})
+
+test('server passes only the originating Codex thread id to tool context', async () => {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  const threadId = '8fbade06-a5ab-4dbd-bb9b-d9eb7b5a5ef4'
+  let captured
+  const response = new Promise((resolve) => {
+    let buffer = ''
+    output.setEncoding('utf8')
+    output.on('data', (chunk) => {
+      buffer += chunk
+      const newline = buffer.indexOf('\n')
+      if (newline >= 0) resolve(JSON.parse(buffer.slice(0, newline)))
+    })
+  })
+  createServer({
+    input,
+    output,
+    callToolImpl: async (_name, _args, context) => {
+      captured = context
+      return { text: 'synthetic result', isError: false }
+    },
+  })
+  input.write(`${JSON.stringify({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'dsh_continue', arguments: {}, _meta: { threadId } },
+  })}\n`)
+  const result = await response
+  assert.equal(result.result.content[0].text, 'synthetic result')
+  assert.deepEqual(captured, { codexThreadId: threadId })
 })

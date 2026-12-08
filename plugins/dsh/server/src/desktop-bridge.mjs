@@ -139,3 +139,62 @@ export async function getDesktopRequestResult({ requestId, home = defaultDshHome
     clearTimeout(timer)
   }
 }
+
+/** Waits for a terminal DSH event over one local event stream instead of polling. */
+export async function waitForDesktopRequestEvent({ requestId, home = defaultDshHome(), timeoutMs = 30 * 60 * 1000 }) {
+  const state = await readEndpoint(home)
+  if (!state) throw new DesktopBridgeError('The DSH Desktop companion is no longer running.', 'desktop_bridge_unavailable')
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${state.port}/v1/requests/${encodeURIComponent(requestId)}/events`,
+      { headers: { authorization: `Bearer ${state.token}`, accept: 'text/event-stream' }, signal: controller.signal },
+    )
+    if (response.status === 404) {
+      throw new DesktopBridgeError('The DSH Desktop request result expired or was not found.', 'request_not_found')
+    }
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream') || !response.body) {
+      throw new DesktopBridgeError('Could not subscribe to DSH Desktop completion events.', 'invalid_response')
+    }
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        let boundary
+        while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+          const event = buffer.slice(0, boundary).replace(/\r/g, '')
+          buffer = buffer.slice(boundary + 2)
+          const eventName = event.split('\n').find((line) => line.startsWith('event:'))?.slice(6).trim()
+          if (eventName !== 'result') continue
+          const data = event.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n')
+          let result
+          try {
+            result = JSON.parse(data)
+          } catch {
+            throw new DesktopBridgeError('The DSH Desktop completion event was invalid.', 'invalid_response')
+          }
+          if (result?.request_id !== requestId || ['queued', 'running'].includes(result.status)) {
+            throw new DesktopBridgeError('The DSH Desktop completion event did not match the pending request.', 'invalid_response')
+          }
+          return result
+        }
+      }
+    } finally {
+      // Release the loopback socket even when the stream is not fully drained.
+      await reader.cancel().catch(() => {})
+    }
+    throw new DesktopBridgeError('The DSH Desktop event stream closed before completion.', 'desktop_bridge_unavailable')
+  } catch (error) {
+    if (error instanceof DesktopBridgeError) throw error
+    if (controller.signal.aborted) throw new DesktopBridgeError('Timed out waiting for the DSH Desktop completion event.', 'timeout')
+    throw new DesktopBridgeError('Could not receive the DSH Desktop completion event.', 'desktop_bridge_unavailable')
+  } finally {
+    clearTimeout(timer)
+  }
+}

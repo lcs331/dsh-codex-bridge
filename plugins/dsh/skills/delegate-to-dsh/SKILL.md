@@ -14,6 +14,7 @@ The `dsh` MCP server drives the DeepSeek Harness installation on this machine.
 - `dsh_list_live_sessions` — list DSH Desktop sessions currently able to receive visible messages.
 - `dsh_task` — by default, send the task into a live DSH Desktop session so it appears in the UI and return the report. Headless requires explicit `transport: "headless"`.
 - `dsh_continue` — same session, another instruction, keeps history and file changes.
+- For long-running Desktop requests only, `auto_resume: true` can queue a completion lookup in the originating Codex conversation. Keep this off unless the user asks for automatic follow-up; it is opt-in per call, requires the host-supplied thread ID plus a local `codex` CLI (`PATH` or `DSH_MCP_CODEX_BIN`), and never targets another conversation. The queued prompt is Chinese and carries only the request ID; Codex must fetch the report with `dsh_get_result`. Wake-up is best effort: no prompt arrives if the DSH companion exits, the event stream closes, or the report's 30-minute retention expires, so fall back to `dsh_get_result` rather than promising an automatic reply.
 - `dsh_doctor` — reports which DSH installation was found and whether a credential is reachable.
 
 ## Writing a task

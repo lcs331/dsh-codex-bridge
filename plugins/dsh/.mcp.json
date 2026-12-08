@@ -21,6 +21,7 @@
         "DSH_MCP_SEARCH_ROOTS",
         "DSH_MCP_PREFER",
         "DSH_MCP_PATCH",
+        "DSH_MCP_CODEX_BIN",
         "DSH_MCP_TIMEOUT_SEC",
         "DSH_MCP_MAX_CONCURRENCY",
         "DSH_MCP_DEBUG"

@@ -1,6 +1,6 @@
 {
   "name": "dsh-mcp-vendored",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "type": "module",
   "description": "Vendored copy of dsh-mcp used by the Codex marketplace plugin."

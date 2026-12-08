@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createTransport } from './protocol.mjs'
+import { codexThreadIdFromCallMeta } from './auto-wake.mjs'
 import { TOOLS, callTool } from './tools.mjs'
 
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
@@ -25,10 +26,12 @@ const INSTRUCTIONS = [
   'Use dsh_task to hand one self-contained task to DSH and read its final answer back.',
   'DSH starts a fresh session each call: restate everything the task needs, including paths and constraints.',
   'Use the returned session id with dsh_continue for follow-ups in the same session.',
+  'When automatic follow-up is authorized, set auto_resume=true for a long-running Desktop request. If the tool returns pending and explicitly confirms automatic resume is armed, tell the user the task was delegated and end the turn to await the completion prompt; do not keep the turn open with sleeps or repeated dsh_get_result polling.',
+  'On a DSH completion prompt, call dsh_get_result once for that request id, then continue the original task within its authorized scope. A pending response alone does not prove that automatic resume is armed; if it could not be armed, explain the fallback and never claim an automatic reply is guaranteed.',
   'Call dsh_doctor when a delegation fails, before retrying.',
 ].join(' ')
 
-export function createServer({ input = process.stdin, output = process.stdout, onIdle = null } = {}) {
+export function createServer({ input = process.stdin, output = process.stdout, onIdle = null, callToolImpl = callTool } = {}) {
   const transport = createTransport(input, output)
   const version = serverVersion()
   const inFlight = new Set()
@@ -87,7 +90,8 @@ export function createServer({ input = process.stdin, output = process.stdout, o
           fail(id, -32602, 'tools/call requires a tool name')
           return
         }
-        const result = await callTool(name, args)
+        const context = { codexThreadId: codexThreadIdFromCallMeta(params?._meta) || codexThreadIdFromCallMeta(params) }
+        const result = await callToolImpl(name, args, context)
         reply(id, { content: [{ type: 'text', text: result.text }], isError: Boolean(result.isError) })
         return
       }

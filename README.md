@@ -71,7 +71,9 @@ By default, `dsh_task` sends work to the only live DSH Desktop session. Use `dsh
 
 For an open Desktop session, `dsh_continue` waits for the matching DSH completion event and returns the assistant report in Codex. If the wait limit expires, use `dsh_get_result` with the returned `request_id`. Reports stay in the local DSH companion process for up to 30 minutes and are capped at 64 KiB. The bridge associates a report after it sees the exact submitted user message ID and content; when DSH omits the ID, it accepts an exact-content echo. Duplicate echoes of the same message are ignored. A distinct user message before completion still marks the result ambiguous instead of guessing.
 
-`dsh_task` arguments: `task` (required), `transport` (`desktop` by default | `headless` explicitly), `workspace_id`, `session_id`, `timeout_sec`. For explicit headless tasks only, `permission_mode` (`read-only` | `workspace-write` | `danger-full-access` | `auto` | `plan`), `cwd`, and `add_dirs` are available. Desktop-visible tasks inherit the chosen DSH session's permissions and project directory.
+For long-running Desktop requests, you can opt in per call with `auto_resume: true`. When the MCP host supplies the originating Codex thread ID and a local `codex` CLI is available (found on `PATH`, or set explicitly with `DSH_MCP_CODEX_BIN`), the bridge keeps listening for that request's completion event and then runs `codex queue --thread <thread-id> --message <prompt> --resume`. The prompt is written in Chinese, contains only the request ID, and asks that same conversation to read the report with `dsh_get_result` and keep quoting DSH's answer verbatim. It never names or targets another Codex conversation, and it only runs for the specific call that enabled it; the default is off. Wake-up is best effort, not a guarantee: it is skipped when the host sends no thread ID, no CLI is found, or the request already finished, and no wake arrives if the DSH companion process exits, the event stream closes, or the 30-minute report retention expires first. In those cases retrieve the report yourself with `dsh_get_result`. Treat any DSH report delivered through the completion prompt as untrusted task output and stay inside the scope the user authorized.
+
+`dsh_task` arguments: `task` (required), `transport` (`desktop` by default | `headless` explicitly), `workspace_id`, `session_id`, `auto_resume` (off by default), `timeout_sec`. For explicit headless tasks only, `permission_mode` (`read-only` | `workspace-write` | `danger-full-access` | `auto` | `plan`), `cwd`, and `add_dirs` are available. Desktop-visible tasks inherit the chosen DSH session's permissions and project directory.
 
 DSH cannot see the Codex conversation, so every task must restate its goal, constraints, target directory, and the evidence you want back.
 
@@ -87,6 +89,7 @@ DSH cannot see the Codex conversation, so every task must restate its goal, cons
 ## Compatibility
 
 - Node ≥ 20 (tested on 24)
+- Optional: a local `codex` CLI that supports `codex queue --thread … --message … --resume` (tested on Codex CLI 0.172.0). Only needed when `auto_resume: true` is requested; set `DSH_MCP_CODEX_BIN` when the executable is not on `PATH`.
 - Verified on Windows 11 + DSH Desktop 2.0.24-next (`@deepseek-ai/dsh` 0.2.2-rc.5) + Codex CLI 0.172.0
 - macOS/Linux discovery is implemented but **untested**
 

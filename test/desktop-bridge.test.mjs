@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDesktopHostServer } from '../desktop-host/src/index.mjs'
-import { getDesktopRequestResult, sendToDesktopSession } from '../src/desktop-bridge.mjs'
+import { getDesktopRequestResult, listDesktopSessions, sendToDesktopSession, waitForDesktopRequestEvent } from '../src/desktop-bridge.mjs'
 
 test('desktop bridge delivers a user message to the active DSH agent and deduplicates retries', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-codex-bridge-'))
@@ -94,6 +94,36 @@ test('desktop bridge marks a request ambiguous when another user message arrives
     assert.equal(report.diagnostics.at(-1).hasId, true)
     assert.equal(JSON.stringify(report.diagnostics).includes('unique request text'), false)
     assert.equal('message' in report.diagnostics.at(-1), false)
+  } finally {
+    await host.close()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('desktop bridge wakes a waiter with one pushed completion event', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-codex-bridge-'))
+  const deliveries = []
+  const host = createDesktopHostServer({
+    agents: { get: () => ({ session: { seq: 2 }, followup: async (message) => deliveries.push(message) }) },
+    home,
+  })
+  try {
+    await host.start()
+    const accepted = await sendToDesktopSession({ sessionId: 'session-push', message: 'SYNTHETIC_PUSH_EVENT_TEST', requestId: 'push-event-test', home })
+    const completed = waitForDesktopRequestEvent({ requestId: accepted.requestId, home })
+    host.observeEvent({ id: 'session-push' }, { seq: 3, type: 'user/message', data: deliveries[0] })
+    host.observeEvent({ id: 'session-push' }, { seq: 4, type: 'assistant/message', data: { content: 'Synthetic pushed report.' } })
+    host.observeEvent({ id: 'session-push' }, { seq: 5, type: 'turn/end', data: { reason: { kind: 'completed' } } })
+
+    const report = await completed
+    assert.equal(report.status, 'completed')
+    assert.equal(report.request_id, accepted.requestId)
+    assert.equal(report.answer, 'Synthetic pushed report.')
+    assert.equal('message' in report, false)
+
+    const afterCompletion = await waitForDesktopRequestEvent({ requestId: accepted.requestId, home })
+    assert.equal(afterCompletion.status, 'completed')
+    assert.equal(afterCompletion.answer, 'Synthetic pushed report.')
   } finally {
     await host.close()
     await rm(home, { recursive: true, force: true })
@@ -262,6 +292,42 @@ test('desktop bridge does not accept unauthenticated messages or unknown session
     assert.equal(deliveries.length, 0)
   } finally {
     await host.close()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('desktop host lists live sessions from the Agent registry list() API and hides subagents', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-codex-bridge-'))
+  const registryCalls = []
+  const agents = {
+    // The live DSH Agent registry exposes get()/list(), not Map#keys().
+    list() {
+      registryCalls.push('list')
+      return [
+        { id: 'session-visible', session: { header: { origin: undefined } } },
+        { id: 'session-visible', session: { header: {} } },
+        { id: 'session-subagent', session: { header: { origin: 'subagent' } } },
+        { id: 'not a session id', session: { header: {} } },
+      ]
+    },
+    get: () => undefined,
+  }
+  const host = createDesktopHostServer({ agents, home })
+  try {
+    await host.start()
+    const sessions = await listDesktopSessions({ home })
+    assert.deepEqual(sessions, ['session-visible'])
+    assert.deepEqual(registryCalls, ['list'])
+  } finally {
+    await host.close()
+  }
+
+  const withoutEnumeration = createDesktopHostServer({ agents: { get: () => undefined }, home })
+  try {
+    await withoutEnumeration.start()
+    assert.deepEqual(await listDesktopSessions({ home }), [])
+  } finally {
+    await withoutEnumeration.close()
     await rm(home, { recursive: true, force: true })
   }
 })

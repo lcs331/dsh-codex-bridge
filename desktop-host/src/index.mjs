@@ -6,6 +6,7 @@ import { mkdir, open, rename, unlink, readFile } from 'node:fs/promises'
 
 const ROUTE = /^\/v1\/sessions\/([A-Za-z0-9_-]{1,128})\/messages$/
 const RESULT_ROUTE = /^\/v1\/requests\/([A-Za-z0-9_-]{1,128})$/
+const RESULT_EVENT_ROUTE = /^\/v1\/requests\/([A-Za-z0-9_-]{1,128})\/events$/
 const MAX_BODY_BYTES = 1024 * 1024
 const MAX_REPORT_BYTES = 64 * 1024
 const MAX_DIAGNOSTICS = 12
@@ -29,6 +30,37 @@ function respond(response, status, body) {
 
 function isLoopback(address) {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1'
+}
+
+/**
+ * Live session ids from the DSH Agent registry.
+ *
+ * The registry service exposes `get(id)` and `list(): Agent[]`; it is not a
+ * Map, so older `keys()` enumeration silently produced an empty list. Subagent
+ * children are live agents too, but they are not Desktop conversations, so
+ * they are excluded from visible-session discovery.
+ */
+function liveSessionIds(agents) {
+  if (!agents || (typeof agents !== 'object' && typeof agents !== 'function')) return []
+  if (typeof agents.list === 'function') {
+    let agentsList
+    try {
+      agentsList = agents.list()
+    } catch {
+      return []
+    }
+    if (!Array.isArray(agentsList)) return []
+    const ids = []
+    for (const agent of agentsList) {
+      if (agent?.session?.header?.origin === 'subagent') continue
+      const id = typeof agent?.id === 'string' ? agent.id : agent?.session?.id
+      if (typeof id === 'string') ids.push(id)
+    }
+    return ids
+  }
+  // Tolerate a Map-shaped registry so an older or alternate host still answers.
+  if (typeof agents.keys === 'function') return [...agents.keys()]
+  return []
 }
 
 function hasBearerToken(request, token) {
@@ -91,6 +123,12 @@ export function createDesktopHostServer({ agents, home = dshHome(), now = () => 
     request.status = status
     if (error) request.error = error
     request.updated_at = now()
+    for (const response of request.watchers || []) {
+      if (response.writableEnded || response.destroyed) continue
+      response.write(`event: result\ndata: ${JSON.stringify(publicRequest(request))}\n\n`)
+      response.end()
+    }
+    request.watchers?.clear()
   }
 
   function recordDiagnostic(request, event, classification, details = {}) {
@@ -208,12 +246,35 @@ export function createDesktopHostServer({ agents, home = dshHome(), now = () => 
     }
     if (request.method === 'GET') {
       if (request.url === '/v1/sessions') {
-        const ids = typeof agents?.keys === 'function' ? [...agents.keys()] : []
-        return respond(response, 200, {
-          sessions: ids.filter((id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id)),
-        })
+        const ids = liveSessionIds(agents).filter((id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id))
+        return respond(response, 200, { sessions: [...new Set(ids)] })
       }
       trimRequests()
+      const eventMatch = RESULT_EVENT_ROUTE.exec(new URL(request.url, 'http://127.0.0.1').pathname)
+      if (eventMatch) {
+        const item = requests.get(eventMatch[1])
+        if (!item) return respond(response, 404, { error: 'request_not_found' })
+        if (!['queued', 'running'].includes(item.status)) {
+          response.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+            connection: 'keep-alive',
+          })
+          response.end(`event: result\ndata: ${JSON.stringify(publicRequest(item))}\n\n`)
+          return
+        }
+        response.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          connection: 'keep-alive',
+        })
+        item.watchers ??= new Set()
+        item.watchers.add(response)
+        response.once('close', () => item.watchers?.delete(response))
+        return
+      }
       const resultMatch = RESULT_ROUTE.exec(new URL(request.url, 'http://127.0.0.1').pathname)
       if (resultMatch) {
         const result = requests.get(resultMatch[1])
@@ -274,6 +335,7 @@ export function createDesktopHostServer({ agents, home = dshHome(), now = () => 
         message: body.message,
         answer: '',
         status: 'queued',
+        watchers: new Set(),
         after_seq: Number.isSafeInteger(agent.session?.seq) ? agent.session.seq : undefined,
         created_at: now(),
         updated_at: now(),
@@ -338,6 +400,12 @@ export function createDesktopHostServer({ agents, home = dshHome(), now = () => 
       return stateFile
     },
     async close() {
+      for (const request of requests.values()) {
+        for (const response of request.watchers || []) {
+          if (!response.writableEnded && !response.destroyed) response.end()
+        }
+        request.watchers?.clear()
+      }
       if (server) {
         await new Promise((resolve) => server.close(() => resolve()))
         server = undefined
@@ -363,7 +431,7 @@ function messageText(event) {
 }
 
 function publicRequest(request) {
-  const { message, message_id, after_seq, start_seq, ...visible } = request
+  const { message, message_id, after_seq, start_seq, watchers, ...visible } = request
   return visible
 }
 

@@ -5,7 +5,8 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { runAcp } from './acp.mjs'
-import { DesktopBridgeError, getDesktopRequestResult, listDesktopSessions, sendToDesktopSession } from './desktop-bridge.mjs'
+import { scheduleCodexWakeOnCompletion } from './auto-wake.mjs'
+import { DesktopBridgeError, getDesktopRequestResult, listDesktopSessions, sendToDesktopSession, waitForDesktopRequestEvent } from './desktop-bridge.mjs'
 import { defaultDshHome, discoverInstall, DiscoveryError } from './discover.mjs'
 import { runHeadless } from './runner.mjs'
 import { listDshSessions, listDshWorkspaces, resolveDshWorkspace, validateDshSession } from './workspaces.mjs'
@@ -105,6 +106,10 @@ export const TOOLS = [
       type: 'object',
       properties: {
         ...TASK_PROPERTIES,
+        auto_resume: {
+          type: 'boolean',
+          description: 'Optional, off by default. Set true to queue this request in the originating Codex thread when DSH finishes after this tool has returned a pending result. Requires the local Codex queue CLI and a host-provided thread id.',
+        },
         session_id: {
           type: 'string',
           description: 'Optional live DSH Desktop session to receive the task visibly. If omitted, the only live session is selected automatically.',
@@ -127,7 +132,8 @@ export const TOOLS = [
       'companion, so the message appears in the UI. If the companion or target session is unavailable, it stops ' +
       'without trying ACP. Set transport to "acp" only when you know the session is closed in DSH Desktop; set ' +
       '"desktop" to require visible delivery. Desktop reports can be read with dsh_get_result if the wait limit expires. Resume ' +
-      'requires the same working directory the session recorded. Select a project session with dsh_list_sessions ' +
+      'requires the same working directory the session recorded. Set auto_resume=true only when you want a pending ' +
+      'request to queue a completion prompt in this originating Codex thread; it is off by default. Select a project session with dsh_list_sessions ' +
       'and pass the matching workspace_id and session_id. ACP permission requests are rejected because this tool ' +
       'has no interactive approval UI; saved permissions remain in effect.',
     inputSchema: {
@@ -143,6 +149,10 @@ export const TOOLS = [
           description:
             'Session routing: auto (default; use the Desktop companion and never fall back to ACP), desktop (require visible delivery), ' +
             'or acp (explicitly resume through ACP; use only after closing the session in DSH Desktop).',
+        },
+        auto_resume: {
+          type: 'boolean',
+          description: 'Optional, off by default. Set true to queue a completion prompt in the originating Codex thread if this DSH Desktop request is still running when the tool returns. Requires the local Codex queue CLI and a host-provided thread id.',
         },
         ...TASK_PROPERTIES,
       },
@@ -244,12 +254,11 @@ function formatResult(result, install) {
 }
 
 async function waitForDesktopReport({ requestId, timeoutMs, home }) {
-  const deadline = Date.now() + timeoutMs
-  while (true) {
-    const result = await getDesktopRequestResult({ requestId, home })
-    if (!['queued', 'running'].includes(result.status)) return result
-    if (Date.now() >= deadline) return result
-    await new Promise((resolve) => setTimeout(resolve, Math.min(750, deadline - Date.now())))
+  try {
+    return await waitForDesktopRequestEvent({ requestId, home, timeoutMs })
+  } catch (error) {
+    if (error.code === 'timeout') return getDesktopRequestResult({ requestId, home })
+    throw error
   }
 }
 
@@ -374,13 +383,16 @@ async function listLiveSessions(workspaceId) {
   })
 }
 
-async function runDelegation(args, forcedSessionId, isTaskTool = false) {
+async function runDelegation(args, forcedSessionId, isTaskTool = false, context = {}) {
   let sessionId = forcedSessionId || (typeof args.session_id === 'string' ? args.session_id.trim() : '')
   if (!args.task || typeof args.task !== 'string' || !args.task.trim()) {
     return { text: 'dsh-mcp: "task" must be a non-empty string.', isError: true }
   }
   if (!forcedSessionId && args.session_id !== undefined && !sessionId) {
     return { text: 'dsh-mcp: "session_id" was provided but is empty.', isError: true }
+  }
+  if (args.auto_resume !== undefined && typeof args.auto_resume !== 'boolean') {
+    return { text: 'dsh-mcp: "auto_resume" must be a boolean when provided.', isError: true }
   }
   if (isTaskTool) {
     if (args.transport !== undefined && !TASK_TRANSPORTS.includes(args.transport)) {
@@ -493,29 +505,27 @@ async function runDelegation(args, forcedSessionId, isTaskTool = false) {
         return { ok: false, sessionId, reason: error.code || 'desktop_report_unavailable', errorMessage: error.message, exitCode: null, timedOut: false, elapsedMs: 0 }
       }
       const pending = ['queued', 'running'].includes(report.status)
+      const autoResumeScheduled = pending
+        ? scheduleCodexWakeOnCompletion({ enabled: args.auto_resume === true, requestId: delivery.requestId, threadId: context.codexThreadId })
+        : false
+      const autoResumeMessage = !pending || args.auto_resume !== true
+        ? 'Use dsh_get_result with this request id to retrieve the eventual report.'
+        : autoResumeScheduled
+          ? 'Codex automatic resume is armed for the originating conversation and will use dsh_get_result after DSH sends its completion event.'
+          : 'Automatic resume was requested but could not be armed because the originating Codex thread or executable is unavailable. Use dsh_get_result with this request id to retrieve the eventual report.'
       return {
         ok: report.status === 'completed' || pending,
         desktopAccepted: true,
         requestId: delivery.requestId,
         sessionId,
         reportStatus: pending ? 'still processing' : report.status,
-        reportError: report.error || (pending ? 'Use dsh_get_result with this request id to retrieve the eventual report.' : undefined),
+        reportError: report.error || (pending ? autoResumeMessage : undefined),
         reportTruncated: report.truncated === true,
         answer: report.answer || (pending
           ? 'DSH has not finished yet. Use dsh_get_result with this request id to retrieve its eventual report.'
           : report.status === 'completed' ? '(DSH finished without a text report)' : '(No reliable completion report is available.)'),
         exitCode: report.status === 'completed' ? 0 : null,
         timedOut: pending,
-        elapsedMs: 0,
-      }
-      /* legacy queued-only response retained below for source history */
-      return {
-        ok: true,
-        desktopAccepted: true,
-        sessionId,
-        answer: `Request ${delivery.requestId} was queued as a user message in the open DSH Desktop conversation.`,
-        exitCode: 0,
-        timedOut: false,
         elapsedMs: 0,
       }
     }
@@ -545,17 +555,17 @@ async function runDelegation(args, forcedSessionId, isTaskTool = false) {
   return formatResult(result, install)
 }
 
-export async function callTool(name, args) {
+export async function callTool(name, args, context = {}) {
   const input = args && typeof args === 'object' ? args : {}
   try {
     switch (name) {
       case 'dsh_task':
-        return await runDelegation(input, null, true)
+        return await runDelegation(input, null, true, context)
       case 'dsh_continue':
         if (!input.session_id || typeof input.session_id !== 'string') {
           return { text: 'dsh-mcp: "session_id" is required for dsh_continue.', isError: true }
         }
-        return await runDelegation(input, input.session_id.trim())
+        return await runDelegation(input, input.session_id.trim(), false, context)
       case 'dsh_doctor':
         return { text: doctorReport(), isError: false }
       case 'dsh_get_result': {
