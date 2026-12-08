@@ -1,26 +1,35 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { defaultDshHome, findOnPath, probeDesktopRoot, rankInstalls } from '../src/discover.mjs'
 
+/** Build the Desktop layout this platform probes, and return the expected app.asar path. */
 function makeInstall(root) {
-  const resources = join(root, 'resources')
+  const resources = process.platform === 'darwin'
+    ? join(root, 'Contents', 'Resources')
+    : join(root, 'resources')
   mkdirSync(resources, { recursive: true })
-  writeFileSync(join(resources, 'app.asar'), 'fixture')
-  writeFileSync(join(root, 'DSH NEXT.exe'), 'fixture')
-  return root
+  const asar = join(resources, 'app.asar')
+  writeFileSync(asar, 'fixture')
+  const executable = process.platform === 'darwin'
+    ? join(root, 'Contents', 'MacOS', 'DSH')
+    : join(root, process.platform === 'win32' ? 'DSH NEXT.exe' : 'DSH NEXT')
+  mkdirSync(dirname(executable), { recursive: true })
+  writeFileSync(executable, 'fixture')
+  return asar
 }
 
-test('probeDesktopRoot recognises a windows-style installation', () => {
+test('probeDesktopRoot recognises a Desktop installation laid out for this platform', () => {
   const base = mkdtempSync(join(tmpdir(), 'dsh-discover-'))
   try {
-    const root = makeInstall(join(base, 'DSH NEXT'))
+    const root = join(base, 'DSH NEXT')
+    const asar = makeInstall(root)
     const found = probeDesktopRoot(root)
     assert.equal(found.length, 1)
     assert.equal(found[0].kind, 'desktop')
-    assert.equal(found[0].asar, join(root, 'resources', 'app.asar'))
+    assert.equal(found[0].asar, asar)
     assert.equal(found[0].env.ELECTRON_RUN_AS_NODE, '1')
     assert.ok(found[0].argsPrefix[0].endsWith(join('lib', 'bin.js')))
   } finally {
